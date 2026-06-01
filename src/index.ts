@@ -19,7 +19,7 @@ import { createLabel, updateLabel, deleteLabel, listLabels, findLabelByName, get
 import { createFilter, listFilters, getFilter, deleteFilter, filterTemplates, GmailFilterCriteria, GmailFilterAction } from "./filter-manager.js";
 import { parseEmailAddresses, filterOutEmail, addRePrefix, buildReferencesHeader, buildReplyAllRecipients } from "./reply-all-helpers.js";
 import { DEFAULT_SCOPES, scopeNamesToUrls, parseScopes, validateScopes, hasScope, getAvailableScopeNames } from "./scopes.js";
-import { toolDefinitions, toMcpTools, getToolByName, SendEmailSchema, ReadEmailSchema, SearchEmailsSchema, ModifyEmailSchema, DeleteEmailSchema, BatchModifyEmailsSchema, BatchDeleteEmailsSchema, CreateLabelSchema, UpdateLabelSchema, DeleteLabelSchema, GetOrCreateLabelSchema, CreateFilterSchema, GetFilterSchema, DeleteFilterSchema, CreateFilterFromTemplateSchema, DownloadAttachmentSchema, ReplyAllSchema, GetThreadSchema, ListInboxThreadsSchema, GetInboxWithThreadsSchema, DownloadEmailSchema, ModifyThreadSchema } from "./tools.js";
+import { toolDefinitions, toMcpTools, getToolByName, SendEmailSchema, ReadEmailSchema, SearchEmailsSchema, ModifyEmailSchema, DeleteEmailSchema, BatchModifyEmailsSchema, BatchDeleteEmailsSchema, CreateLabelSchema, UpdateLabelSchema, DeleteLabelSchema, GetOrCreateLabelSchema, CreateFilterSchema, GetFilterSchema, DeleteFilterSchema, CreateFilterFromTemplateSchema, DownloadAttachmentSchema, ReplyAllSchema, GetThreadSchema, ListInboxThreadsSchema, GetInboxWithThreadsSchema, DownloadEmailSchema, ModifyThreadSchema, CalendarListEventsSchema, CalendarCreateEventSchema, CalendarUpdateEventSchema, CalendarDeleteEventSchema, TasksListTaskListsSchema, TasksListTasksSchema, TasksCreateTaskSchema, TasksCompleteTaskSchema, TasksDeleteTaskSchema } from "./tools.js";
 import { gmailMessageToJson, emailToTxt, emailToHtml, EmailAttachment } from "./email-export.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -284,6 +284,15 @@ async function main() {
 
     // Initialize Gmail API
     const gmail = google.gmail({ version: 'v1', auth: oauth2Client });
+    // Initialize Calendar + Tasks APIs (only used if scopes authorized)
+    const calendar = google.calendar({ version: 'v3', auth: oauth2Client });
+    const tasksApi = google.tasks({ version: 'v1', auth: oauth2Client });
+
+    // Helper: detect all-day date (YYYY-MM-DD) vs RFC3339 datetime
+    const toEventTime = (s: string) => {
+        const isDate = /^\d{4}-\d{2}-\d{2}$/.test(s);
+        return isDate ? { date: s } : { dateTime: s };
+    };
 
     // Server implementation
     const server = new Server(
@@ -1528,6 +1537,140 @@ async function main() {
                             },
                         ],
                     };
+                }
+
+                // ===== Google Calendar =====
+                case "calendar_list_events": {
+                    const v = CalendarListEventsSchema.parse(args);
+                    const timeMin = v.timeMin || new Date().toISOString();
+                    const timeMax = v.timeMax || new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+                    const res = await calendar.events.list({
+                        calendarId: v.calendarId,
+                        timeMin,
+                        timeMax,
+                        maxResults: v.maxResults,
+                        singleEvents: true,
+                        orderBy: "startTime",
+                        q: v.q,
+                    });
+                    const items = (res.data.items || []).map((e: any) => ({
+                        id: e.id,
+                        summary: e.summary,
+                        start: e.start?.dateTime || e.start?.date,
+                        end: e.end?.dateTime || e.end?.date,
+                        location: e.location,
+                        description: e.description,
+                        attendees: e.attendees?.map((a: any) => a.email),
+                        htmlLink: e.htmlLink,
+                    }));
+                    return { content: [{ type: "text", text: JSON.stringify({ events: items }, null, 2) }] };
+                }
+
+                case "calendar_create_event": {
+                    const v = CalendarCreateEventSchema.parse(args);
+                    const requestBody: any = {
+                        summary: v.summary,
+                        description: v.description,
+                        location: v.location,
+                        start: toEventTime(v.start),
+                        end: toEventTime(v.end),
+                    };
+                    if (v.attendees && v.attendees.length > 0) {
+                        requestBody.attendees = v.attendees.map((email: string) => ({ email }));
+                    }
+                    if (v.reminders && v.reminders.length > 0) {
+                        requestBody.reminders = {
+                            useDefault: false,
+                            overrides: v.reminders.map((r: any) => ({ method: r.method, minutes: r.minutes })),
+                        };
+                    }
+                    const res = await calendar.events.insert({
+                        calendarId: v.calendarId,
+                        requestBody,
+                    });
+                    return { content: [{ type: "text", text: `Event created. ID: ${res.data.id}\nLink: ${res.data.htmlLink}` }] };
+                }
+
+                case "calendar_update_event": {
+                    const v = CalendarUpdateEventSchema.parse(args);
+                    const patchBody: any = {};
+                    if (v.summary !== undefined) patchBody.summary = v.summary;
+                    if (v.description !== undefined) patchBody.description = v.description;
+                    if (v.location !== undefined) patchBody.location = v.location;
+                    if (v.start !== undefined) patchBody.start = toEventTime(v.start);
+                    if (v.end !== undefined) patchBody.end = toEventTime(v.end);
+                    const res = await calendar.events.patch({
+                        calendarId: v.calendarId,
+                        eventId: v.eventId,
+                        requestBody: patchBody,
+                    });
+                    return { content: [{ type: "text", text: `Event ${v.eventId} updated.\nLink: ${res.data.htmlLink}` }] };
+                }
+
+                case "calendar_delete_event": {
+                    const v = CalendarDeleteEventSchema.parse(args);
+                    await calendar.events.delete({
+                        calendarId: v.calendarId,
+                        eventId: v.eventId,
+                    });
+                    return { content: [{ type: "text", text: `Event ${v.eventId} deleted.` }] };
+                }
+
+                // ===== Google Tasks =====
+                case "tasks_list_tasklists": {
+                    const v = TasksListTaskListsSchema.parse(args);
+                    const res = await tasksApi.tasklists.list({ maxResults: v.maxResults });
+                    const items = (res.data.items || []).map((t: any) => ({ id: t.id, title: t.title, updated: t.updated }));
+                    return { content: [{ type: "text", text: JSON.stringify({ tasklists: items }, null, 2) }] };
+                }
+
+                case "tasks_list_tasks": {
+                    const v = TasksListTasksSchema.parse(args);
+                    const res = await tasksApi.tasks.list({
+                        tasklist: v.taskListId,
+                        showCompleted: v.showCompleted,
+                        maxResults: v.maxResults,
+                    });
+                    const items = (res.data.items || []).map((t: any) => ({
+                        id: t.id,
+                        title: t.title,
+                        notes: t.notes,
+                        due: t.due,
+                        status: t.status,
+                        completed: t.completed,
+                    }));
+                    return { content: [{ type: "text", text: JSON.stringify({ tasks: items }, null, 2) }] };
+                }
+
+                case "tasks_create_task": {
+                    const v = TasksCreateTaskSchema.parse(args);
+                    const requestBody: any = { title: v.title };
+                    if (v.notes) requestBody.notes = v.notes;
+                    if (v.due) requestBody.due = v.due;
+                    const res = await tasksApi.tasks.insert({
+                        tasklist: v.taskListId,
+                        requestBody,
+                    });
+                    return { content: [{ type: "text", text: `Task created. ID: ${res.data.id}\nTitle: ${res.data.title}` }] };
+                }
+
+                case "tasks_complete_task": {
+                    const v = TasksCompleteTaskSchema.parse(args);
+                    const res = await tasksApi.tasks.patch({
+                        tasklist: v.taskListId,
+                        task: v.taskId,
+                        requestBody: { status: "completed" },
+                    });
+                    return { content: [{ type: "text", text: `Task ${v.taskId} marked completed.\nTitle: ${res.data.title}` }] };
+                }
+
+                case "tasks_delete_task": {
+                    const v = TasksDeleteTaskSchema.parse(args);
+                    await tasksApi.tasks.delete({
+                        tasklist: v.taskListId,
+                        task: v.taskId,
+                    });
+                    return { content: [{ type: "text", text: `Task ${v.taskId} deleted.` }] };
                 }
 
                 default:

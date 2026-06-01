@@ -180,6 +180,72 @@ export interface ToolDefinition {
   annotations: ToolAnnotations;
 }
 
+// ===== Calendar Schemas =====
+export const CalendarListEventsSchema = z.object({
+  calendarId: z.string().optional().default("primary").describe("Calendar ID (default: 'primary' = user's main calendar)"),
+  timeMin: z.string().optional().describe("RFC3339 timestamp lower bound (e.g., '2026-06-01T00:00:00Z'). Defaults to now."),
+  timeMax: z.string().optional().describe("RFC3339 timestamp upper bound. Defaults to 7 days from timeMin."),
+  maxResults: z.number().optional().default(25).describe("Maximum events to return (default: 25)"),
+  q: z.string().optional().describe("Free-text query to match event summaries/descriptions"),
+}).describe("List upcoming Google Calendar events");
+
+export const CalendarCreateEventSchema = z.object({
+  calendarId: z.string().optional().default("primary").describe("Calendar ID (default: 'primary')"),
+  summary: z.string().describe("Event title"),
+  description: z.string().optional().describe("Event description / details"),
+  location: z.string().optional().describe("Event location"),
+  start: z.string().describe("Start: RFC3339 datetime (timed event, e.g., '2026-06-02T14:00:00+02:00') OR YYYY-MM-DD (all-day event)"),
+  end: z.string().describe("End: same format as start. For all-day events, end is exclusive."),
+  attendees: z.array(z.string()).optional().describe("List of attendee email addresses"),
+  reminders: z.array(z.object({
+    method: z.enum(["email", "popup"]).describe("Reminder method"),
+    minutes: z.number().describe("Minutes before event"),
+  })).optional().describe("Custom reminders (overrides calendar defaults)"),
+}).describe("Create a new Google Calendar event");
+
+export const CalendarUpdateEventSchema = z.object({
+  calendarId: z.string().optional().default("primary").describe("Calendar ID"),
+  eventId: z.string().describe("ID of the event to update"),
+  summary: z.string().optional().describe("New event title"),
+  description: z.string().optional().describe("New description"),
+  location: z.string().optional().describe("New location"),
+  start: z.string().optional().describe("New start (RFC3339 or YYYY-MM-DD)"),
+  end: z.string().optional().describe("New end"),
+}).describe("Update an existing Google Calendar event");
+
+export const CalendarDeleteEventSchema = z.object({
+  calendarId: z.string().optional().default("primary").describe("Calendar ID"),
+  eventId: z.string().describe("ID of the event to delete"),
+}).describe("Delete a Google Calendar event");
+
+// ===== Tasks Schemas =====
+export const TasksListTaskListsSchema = z.object({
+  maxResults: z.number().optional().default(20).describe("Maximum task lists to return"),
+}).describe("List Google Tasks task lists");
+
+export const TasksListTasksSchema = z.object({
+  taskListId: z.string().optional().default("@default").describe("Task list ID (default: '@default' = user's primary list)"),
+  showCompleted: z.boolean().optional().default(false).describe("Include completed tasks (default: false)"),
+  maxResults: z.number().optional().default(50).describe("Maximum tasks to return"),
+}).describe("List tasks in a Google Tasks list");
+
+export const TasksCreateTaskSchema = z.object({
+  taskListId: z.string().optional().default("@default").describe("Task list ID (default: primary list)"),
+  title: z.string().describe("Task title"),
+  notes: z.string().optional().describe("Task notes / description"),
+  due: z.string().optional().describe("Due date as RFC3339 datetime (Google Tasks ignores time-of-day for due, but accepts the field)"),
+}).describe("Create a new Google Tasks task");
+
+export const TasksCompleteTaskSchema = z.object({
+  taskListId: z.string().optional().default("@default").describe("Task list ID"),
+  taskId: z.string().describe("ID of the task to mark as completed"),
+}).describe("Mark a Google Tasks task as completed");
+
+export const TasksDeleteTaskSchema = z.object({
+  taskListId: z.string().optional().default("@default").describe("Task list ID"),
+  taskId: z.string().describe("ID of the task to delete"),
+}).describe("Delete a Google Tasks task");
+
 // Tool registry with scope requirements
 export const toolDefinitions: ToolDefinition[] = [
   // Read-only email operations
@@ -367,6 +433,73 @@ export const toolDefinitions: ToolDefinition[] = [
     schema: ReplyAllSchema,
     scopes: ["gmail.modify", "gmail.compose", "gmail.send"],
     annotations: { title: "Reply All", destructiveHint: false },
+  },
+
+  // ===== Google Calendar =====
+  {
+    name: "calendar_list_events",
+    description: "Lists upcoming events from the user's Google Calendar. Returns events sorted by start time.",
+    schema: CalendarListEventsSchema,
+    scopes: ["calendar", "calendar.readonly", "calendar.events"],
+    annotations: { title: "List Calendar Events", readOnlyHint: true },
+  },
+  {
+    name: "calendar_create_event",
+    description: "Creates a new event in Google Calendar. Supports timed events (with start/end datetime) or all-day events (with date only).",
+    schema: CalendarCreateEventSchema,
+    scopes: ["calendar", "calendar.events"],
+    annotations: { title: "Create Calendar Event", destructiveHint: false },
+  },
+  {
+    name: "calendar_update_event",
+    description: "Updates an existing Google Calendar event. Only provided fields are changed.",
+    schema: CalendarUpdateEventSchema,
+    scopes: ["calendar", "calendar.events"],
+    annotations: { title: "Update Calendar Event", destructiveHint: false },
+  },
+  {
+    name: "calendar_delete_event",
+    description: "Deletes an event from Google Calendar.",
+    schema: CalendarDeleteEventSchema,
+    scopes: ["calendar", "calendar.events"],
+    annotations: { title: "Delete Calendar Event", destructiveHint: true },
+  },
+
+  // ===== Google Tasks =====
+  {
+    name: "tasks_list_tasklists",
+    description: "Lists the user's Google Tasks task lists. Each task list has its own set of tasks.",
+    schema: TasksListTaskListsSchema,
+    scopes: ["tasks", "tasks.readonly"],
+    annotations: { title: "List Task Lists", readOnlyHint: true },
+  },
+  {
+    name: "tasks_list_tasks",
+    description: "Lists tasks in a Google Tasks task list. Defaults to the user's primary task list if no taskListId given.",
+    schema: TasksListTasksSchema,
+    scopes: ["tasks", "tasks.readonly"],
+    annotations: { title: "List Tasks", readOnlyHint: true },
+  },
+  {
+    name: "tasks_create_task",
+    description: "Creates a new task in a Google Tasks list. Title is required, notes and due date optional.",
+    schema: TasksCreateTaskSchema,
+    scopes: ["tasks"],
+    annotations: { title: "Create Task", destructiveHint: false },
+  },
+  {
+    name: "tasks_complete_task",
+    description: "Marks a Google Tasks task as completed.",
+    schema: TasksCompleteTaskSchema,
+    scopes: ["tasks"],
+    annotations: { title: "Complete Task", destructiveHint: false },
+  },
+  {
+    name: "tasks_delete_task",
+    description: "Deletes a task from a Google Tasks list.",
+    schema: TasksDeleteTaskSchema,
+    scopes: ["tasks"],
+    annotations: { title: "Delete Task", destructiveHint: true },
   },
 ];
 
