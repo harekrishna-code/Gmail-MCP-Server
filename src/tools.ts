@@ -218,6 +218,23 @@ export const CalendarDeleteEventSchema = z.object({
   eventId: z.string().describe("ID of the event to delete"),
 }).describe("Delete a Google Calendar event");
 
+// ===== Contacts Schemas (People API) =====
+export const ContactsSearchSchema = z.object({
+  query: z.string().describe("Search text — matches names, nicknames, email addresses, phone numbers and organizations"),
+  maxResults: z.number().optional().default(25).describe("Maximum contacts to return (default: 25, max 30)"),
+  includeOtherContacts: z.boolean().optional().default(true).describe("Also search 'Other contacts' (auto-collected from mail), default: true"),
+}).describe("Search the user's Google Contacts by name, phone number or email");
+
+export const ContactsListSchema = z.object({
+  maxResults: z.number().optional().default(200).describe("Maximum contacts to return (default: 200). Use a high value to dump the whole address book."),
+  withPhoneOnly: z.boolean().optional().default(false).describe("Only return contacts that have at least one phone number"),
+  sortOrder: z.enum(["LAST_MODIFIED_ASCENDING", "LAST_MODIFIED_DESCENDING", "FIRST_NAME_ASCENDING", "LAST_NAME_ASCENDING"]).optional().default("LAST_NAME_ASCENDING").describe("Sort order of the returned contacts"),
+}).describe("List the user's Google Contacts (full address book, paginated internally)");
+
+export const ContactsGetSchema = z.object({
+  resourceName: z.string().describe("Resource name of the contact, e.g. 'people/c123456789' (from contacts_search / contacts_list)"),
+}).describe("Get full details of a single Google contact");
+
 // ===== Tasks Schemas =====
 export const TasksListTaskListsSchema = z.object({
   maxResults: z.number().optional().default(20).describe("Maximum task lists to return"),
@@ -500,6 +517,29 @@ export const toolDefinitions: ToolDefinition[] = [
     schema: TasksDeleteTaskSchema,
     scopes: ["tasks"],
     annotations: { title: "Delete Task", destructiveHint: true },
+  },
+
+  // ===== Google Contacts (People API) =====
+  {
+    name: "contacts_search",
+    description: "Searches the user's Google Contacts (the phone address book synced from their Android device) by name, phone number, email address or organization. Returns names, phone numbers, emails and notes. Use this instead of asking the user for a phone number.",
+    schema: ContactsSearchSchema,
+    scopes: ["contacts", "contacts.readonly"],
+    annotations: { title: "Search Contacts", readOnlyHint: true },
+  },
+  {
+    name: "contacts_list",
+    description: "Lists the user's full Google Contacts address book with names, phone numbers and email addresses. Handles pagination internally. Use withPhoneOnly to get just the phone book.",
+    schema: ContactsListSchema,
+    scopes: ["contacts", "contacts.readonly"],
+    annotations: { title: "List Contacts", readOnlyHint: true },
+  },
+  {
+    name: "contacts_get",
+    description: "Gets the full record of a single Google contact by resource name, including all phone numbers, emails, addresses, birthdays, organizations and notes.",
+    schema: ContactsGetSchema,
+    scopes: ["contacts", "contacts.readonly"],
+    annotations: { title: "Get Contact", readOnlyHint: true },
   },
 ];
 

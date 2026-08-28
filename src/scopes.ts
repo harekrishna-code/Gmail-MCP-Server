@@ -27,6 +27,10 @@ export const SCOPE_MAP: Record<string, string> = {
   // Tasks
   "tasks": "https://www.googleapis.com/auth/tasks",
   "tasks.readonly": "https://www.googleapis.com/auth/tasks.readonly",
+  // Contacts (People API)
+  "contacts": "https://www.googleapis.com/auth/contacts",
+  "contacts.readonly": "https://www.googleapis.com/auth/contacts.readonly",
+  "contacts.other.readonly": "https://www.googleapis.com/auth/contacts.other.readonly",
 };
 
 // Reverse map for converting full URLs back to shorthand
@@ -35,7 +39,7 @@ export const SCOPE_REVERSE_MAP: Record<string, string> = Object.fromEntries(
 );
 
 // Default scopes (original behavior + calendar + tasks for full Google workspace)
-export const DEFAULT_SCOPES = ["gmail.modify", "gmail.settings.basic", "calendar", "tasks"];
+export const DEFAULT_SCOPES = ["gmail.modify", "gmail.settings.basic", "calendar", "tasks", "contacts.readonly", "contacts.other.readonly"];
 
 // Convert shorthand scope name to full Google API URL
 // e.g., "gmail.readonly" -> "https://www.googleapis.com/auth/gmail.readonly"

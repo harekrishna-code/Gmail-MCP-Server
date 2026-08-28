@@ -19,8 +19,36 @@ import { createLabel, updateLabel, deleteLabel, listLabels, findLabelByName, get
 import { createFilter, listFilters, getFilter, deleteFilter, filterTemplates, GmailFilterCriteria, GmailFilterAction } from "./filter-manager.js";
 import { parseEmailAddresses, filterOutEmail, addRePrefix, buildReferencesHeader, buildReplyAllRecipients } from "./reply-all-helpers.js";
 import { DEFAULT_SCOPES, scopeNamesToUrls, parseScopes, validateScopes, hasScope, getAvailableScopeNames } from "./scopes.js";
-import { toolDefinitions, toMcpTools, getToolByName, SendEmailSchema, ReadEmailSchema, SearchEmailsSchema, ModifyEmailSchema, DeleteEmailSchema, BatchModifyEmailsSchema, BatchDeleteEmailsSchema, CreateLabelSchema, UpdateLabelSchema, DeleteLabelSchema, GetOrCreateLabelSchema, CreateFilterSchema, GetFilterSchema, DeleteFilterSchema, CreateFilterFromTemplateSchema, DownloadAttachmentSchema, ReplyAllSchema, GetThreadSchema, ListInboxThreadsSchema, GetInboxWithThreadsSchema, DownloadEmailSchema, ModifyThreadSchema, CalendarListEventsSchema, CalendarCreateEventSchema, CalendarUpdateEventSchema, CalendarDeleteEventSchema, TasksListTaskListsSchema, TasksListTasksSchema, TasksCreateTaskSchema, TasksCompleteTaskSchema, TasksDeleteTaskSchema } from "./tools.js";
+import { toolDefinitions, toMcpTools, getToolByName, SendEmailSchema, ReadEmailSchema, SearchEmailsSchema, ModifyEmailSchema, DeleteEmailSchema, BatchModifyEmailsSchema, BatchDeleteEmailsSchema, CreateLabelSchema, UpdateLabelSchema, DeleteLabelSchema, GetOrCreateLabelSchema, CreateFilterSchema, GetFilterSchema, DeleteFilterSchema, CreateFilterFromTemplateSchema, DownloadAttachmentSchema, ReplyAllSchema, GetThreadSchema, ListInboxThreadsSchema, GetInboxWithThreadsSchema, DownloadEmailSchema, ModifyThreadSchema, CalendarListEventsSchema, CalendarCreateEventSchema, CalendarUpdateEventSchema, CalendarDeleteEventSchema, TasksListTaskListsSchema, TasksListTasksSchema, TasksCreateTaskSchema, TasksCompleteTaskSchema, TasksDeleteTaskSchema, ContactsSearchSchema, ContactsListSchema, ContactsGetSchema } from "./tools.js";
 import { gmailMessageToJson, emailToTxt, emailToHtml, EmailAttachment } from "./email-export.js";
+
+// Reduce a People API person object to the fields that matter in conversation
+function simplifyPerson(person: any): any {
+    if (!person) return {};
+    const out: any = {
+        resourceName: person.resourceName,
+        name: person.names?.[0]?.displayName,
+    };
+    if (person.nicknames?.length) out.nickname = person.nicknames[0].value;
+    if (person.phoneNumbers?.length) {
+        out.phones = person.phoneNumbers.map((p: any) => ({
+            number: p.value,
+            type: p.type || p.formattedType,
+        }));
+    }
+    if (person.emailAddresses?.length) {
+        out.emails = person.emailAddresses.map((e: any) => e.value);
+    }
+    if (person.organizations?.length) {
+        const o = person.organizations[0];
+        out.organization = [o.name, o.title].filter(Boolean).join(" — ") || undefined;
+    }
+    if (person.addresses?.length) {
+        out.addresses = person.addresses.map((a: any) => a.formattedValue).filter(Boolean);
+    }
+    if (person.biographies?.length) out.notes = person.biographies[0].value;
+    return out;
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -287,6 +315,7 @@ async function main() {
     // Initialize Calendar + Tasks APIs (only used if scopes authorized)
     const calendar = google.calendar({ version: 'v3', auth: oauth2Client });
     const tasksApi = google.tasks({ version: 'v1', auth: oauth2Client });
+    const people = google.people({ version: 'v1', auth: oauth2Client });
 
     // Helper: detect all-day date (YYYY-MM-DD) vs RFC3339 datetime
     const toEventTime = (s: string) => {
@@ -1671,6 +1700,74 @@ async function main() {
                         task: v.taskId,
                     });
                     return { content: [{ type: "text", text: `Task ${v.taskId} deleted.` }] };
+                }
+
+                // ===== Google Contacts (People API) =====
+                case "contacts_search": {
+                    const v = ContactsSearchSchema.parse(args);
+                    const fields = "names,nicknames,emailAddresses,phoneNumbers,organizations,biographies,addresses";
+                    // People API requires a warmup request (empty query) before search returns results
+                    try {
+                        await people.people.searchContacts({ query: "", readMask: fields, pageSize: 1 });
+                    } catch { /* warmup is best effort */ }
+                    const res = await people.people.searchContacts({
+                        query: v.query,
+                        readMask: fields,
+                        pageSize: Math.min(v.maxResults, 30),
+                    });
+                    const results = (res.data.results || []).map((r: any) => simplifyPerson(r.person));
+
+                    if (v.includeOtherContacts) {
+                        try {
+                            await people.otherContacts.search({ query: "", readMask: "names,emailAddresses,phoneNumbers", pageSize: 1 });
+                            const other = await people.otherContacts.search({
+                                query: v.query,
+                                readMask: "names,emailAddresses,phoneNumbers",
+                                pageSize: Math.min(v.maxResults, 30),
+                            });
+                            for (const r of (other.data.results || [])) {
+                                const p = simplifyPerson((r as any).person);
+                                p.source = "other_contacts";
+                                results.push(p);
+                            }
+                        } catch { /* other contacts scope may be missing */ }
+                    }
+                    return { content: [{ type: "text", text: JSON.stringify({ count: results.length, contacts: results }, null, 2) }] };
+                }
+
+                case "contacts_list": {
+                    const v = ContactsListSchema.parse(args);
+                    const fields = "names,nicknames,emailAddresses,phoneNumbers,organizations,biographies,addresses";
+                    const all: any[] = [];
+                    let pageToken: string | undefined = undefined;
+                    do {
+                        const res: any = await people.people.connections.list({
+                            resourceName: "people/me",
+                            personFields: fields,
+                            pageSize: 1000,
+                            sortOrder: v.sortOrder,
+                            pageToken,
+                        });
+                        for (const person of (res.data.connections || [])) {
+                            all.push(simplifyPerson(person));
+                        }
+                        pageToken = res.data.nextPageToken || undefined;
+                    } while (pageToken && all.length < v.maxResults);
+
+                    let out = all;
+                    if (v.withPhoneOnly) out = out.filter((c: any) => c.phones && c.phones.length > 0);
+                    const truncated = out.length > v.maxResults;
+                    out = out.slice(0, v.maxResults);
+                    return { content: [{ type: "text", text: JSON.stringify({ count: out.length, truncated, contacts: out }, null, 2) }] };
+                }
+
+                case "contacts_get": {
+                    const v = ContactsGetSchema.parse(args);
+                    const res = await people.people.get({
+                        resourceName: v.resourceName,
+                        personFields: "names,nicknames,emailAddresses,phoneNumbers,organizations,biographies,addresses,birthdays,urls,relations,userDefined,memberships,metadata",
+                    });
+                    return { content: [{ type: "text", text: JSON.stringify(res.data, null, 2) }] };
                 }
 
                 default:
